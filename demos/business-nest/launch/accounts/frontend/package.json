@@ -1,0 +1,9 @@
+{
+  "name": "business-nest-accounts-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Isolated Business Nest account UI; Supabase Auth SDK is pinned by URL in index.html.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}
