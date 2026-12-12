@@ -1,0 +1,164 @@
+                       signing_secrets: Sequence[str] = (), now: Optional[int] = None) -> WebhookResult:
+        """Validate signature, deduplicate, then independently verify charge.success.
+
+        `raw_body` must be the exact bytes received before framework JSON parsing.
+        This does not grant application access or infer any billing-period policy.
+        """
+        header_map = {str(k).lower(): v for k, v in headers.items()}
+        current_time = int(time.time()) if now is None else int(now)
+        if not verify_webhook_signature(
+            raw_body,
+            header_map.get("paystack-signature"),
+            signing_secrets=signing_secrets,
+            legacy_signature=header_map.get("x-paystack-signature"),
+            legacy_secret_key=self._secret_key,
+            now=current_time,
+        ):
+            return WebhookResult(401, "invalid_signature")
+        try:
+            event = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return WebhookResult(400, "invalid_json")
+        if not isinstance(event, dict) or not isinstance(event.get("event"), str) or not isinstance(event.get("data"), dict):
+            return WebhookResult(400, "invalid_event")
+        # A valid, irrelevant event can be safely acknowledged; no access changes.
+        if event["event"] != "charge.success":
+            return WebhookResult(200, "ignored_event")
+        reference = event["data"].get("reference")
+        if not isinstance(reference, str) or not _REFERENCE_RE.fullmatch(reference):
+            return WebhookResult(400, "missing_reference")
+
+        event_key = hashlib.sha256(raw_body).hexdigest()
+        try:
+            claim = store.claim_webhook_event(event_key)
+        except Exception:
+            return WebhookResult(503, "persistence_unavailable")
+        if claim == "done":
+            return WebhookResult(200, "duplicate")
+        if claim != "claimed":
+            return WebhookResult(503, "event_busy")
+        try:
+            payment = self.verify_payment(reference, store=store)
+            # Compare event fields too; the API verify remains authoritative.
+            event_ref = event["data"].get("reference")
+            if event_ref != payment.reference:
+                raise ValidationError("Webhook reference mismatch")
+            store.complete_webhook_event(event_key, payment)
+        except Exception:
+            try:
+                store.release_webhook_event(event_key)
+            except Exception:
+                pass
+            return WebhookResult(503, "verification_or_persistence_failed")
+        return WebhookResult(200, "verified_payment_recorded", payment)
+
+
+def verify_webhook_signature(raw_body: bytes, paystack_signature: Optional[str], *,
+                             signing_secrets: Sequence[str] = (),
+                             legacy_signature: Optional[str] = None,
+                             legacy_secret_key: Optional[str] = None,
+                             now: Optional[int] = None,
+                             tolerance_seconds: int = 300) -> bool:
+    """Verify current Paystack-Signature or legacy X-Paystack-Signature.
+
+    Current header: HMAC-SHA512(key=whole whsec_ secret, message=t+'.'+raw body),
+    with timestamp tolerance and rotation `v1` values. If the current header is
+    present but invalid, do not downgrade to the legacy header.
+    """
+    if not isinstance(raw_body, bytes) or tolerance_seconds < 0:
+        return False
+    if paystack_signature is not None:
+        if not isinstance(paystack_signature, str) or not signing_secrets:
+            return False
+        timestamp: Optional[int] = None
+        signatures: list[tuple[str, str]] = []
+        for item in paystack_signature.split(","):
+            if "=" not in item:
+                continue
+            key, value = item.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if key == "t":
+                if timestamp is not None or not re.fullmatch(r"[0-9]{1,12}", value):
+                    return False
+                timestamp = int(value)
+            elif key == "v1":
+                if ":" not in value:
+                    continue
+                kid, signature = value.split(":", 1)
+                if kid.startswith("whk_") and _HEX_512_RE.fullmatch(signature):
+                    signatures.append((kid, signature))
+        if timestamp is None or not signatures:
+            return False
+        current = int(time.time()) if now is None else int(now)
+        if abs(current - timestamp) > tolerance_seconds:
+            return False
+        message = str(timestamp).encode("ascii") + b"." + raw_body
+        matched = False
+        for secret in signing_secrets:
+            if not isinstance(secret, str) or not secret.startswith("whsec_"):
+                continue
+            expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha512).hexdigest()
+            for _kid, received in signatures:
+                matched = hmac.compare_digest(expected, received) or matched
+        return matched
+
+    # Compatibility for the documented deprecated header during migration only.
+    if not isinstance(legacy_signature, str) or not isinstance(legacy_secret_key, str):
+        return False
+    if not _HEX_512_RE.fullmatch(legacy_signature):
+        return False
+    expected = hmac.new(legacy_secret_key.encode("utf-8"), raw_body, hashlib.sha512).hexdigest()
+    return hmac.compare_digest(expected, legacy_signature)
+
+
+def _validate_provider_transaction(data: Mapping[str, Any], pending: PendingPayment) -> VerifiedPayment:
+    if data.get("status") != "success":
+        raise ValidationError("Transaction is not successful")
+    if data.get("reference") != pending.reference:
+        raise ValidationError("Transaction reference mismatch")
+    if type(data.get("amount")) is not int or data["amount"] != BUSINESS_NEST_AMOUNT_MINOR:
+        raise ValidationError("Transaction amount mismatch")
+    if data.get("currency") != CURRENCY:
+        raise ValidationError("Transaction currency mismatch")
+    metadata = data.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except json.JSONDecodeError:
+            raise ValidationError("Transaction metadata invalid") from None
+    if not isinstance(metadata, dict):
+        raise ValidationError("Transaction metadata missing")
+    if metadata.get("business_id") != pending.business_id or metadata.get("purpose") != PURPOSE:
+        raise ValidationError("Transaction business metadata mismatch")
+    if metadata.get("billing_mode") != "manual":
+        raise ValidationError("Transaction billing mode mismatch")
+    transaction_id = data.get("id")
+    # Paystack documents transaction IDs as unsigned 64-bit integers.
+    if type(transaction_id) is not int or not (0 <= transaction_id <= 18_446_744_073_709_551_615):
+        raise ValidationError("Transaction ID invalid")
+    return VerifiedPayment(reference=pending.reference, business_id=pending.business_id,
+                           provider_transaction_id=transaction_id,
+                           amount=BUSINESS_NEST_AMOUNT_MINOR, currency=CURRENCY)
+
+
+def _validate_email(email: str) -> None:
+    if not isinstance(email, str) or len(email) > 254 or not _EMAIL_RE.fullmatch(email):
+        raise ValidationError("Invalid customer email")
+
+
+def _validate_business_id(business_id: str) -> None:
+    if not isinstance(business_id, str) or not _ID_RE.fullmatch(business_id):
+        raise ValidationError("Invalid business ID")
+
+
+def _is_https_url(value: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        return parsed.scheme == "https" and bool(parsed.netloc) and parsed.username is None and parsed.password is None
+    except ValueError:
+        return False
+
+
+def _validate_callback_url(url: str) -> None:
+    if not isinstance(url, str) or len(url) > 2048 or not _is_https_url(url):
+        raise ValidationError("Callback URL must be an HTTPS URL")
