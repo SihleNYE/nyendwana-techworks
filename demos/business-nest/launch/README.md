@@ -1,1 +1,1 @@
-Business Nest account and payment groundwork. Not configured or live.
+Development groundwork only. No Supabase project, payment account, secrets or deployment configured. Frontend account tests use mocks; SQL was syntax-parsed only, not run against Supabase. Database migration 002 is saved in two ordered fragments; see foundation/database/migrations/README.md. Payment library is backed up as paystack.py.part1 and part2; concatenate in order as paystack.py before testing. Neither payment nor auto-renewal is connected.
