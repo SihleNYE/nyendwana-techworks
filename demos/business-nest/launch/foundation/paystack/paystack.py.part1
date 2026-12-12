@@ -1,0 +1,190 @@
+"""Fail-closed Paystack groundwork for Business Nest (no access provisioning).
+
+Only server-side manual R50 ZAR transactions are supported. This module never
+creates subscriptions and never treats a browser callback as payment evidence.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
+
+API_BASE = "https://api.paystack.co"
+BUSINESS_NEST_AMOUNT_MINOR = 5000  # R50.00 in ZAR cents
+CURRENCY = "ZAR"
+PURPOSE = "business_nest_listing_manual_payment"
+_REFERENCE_RE = re.compile(r"^[A-Za-z0-9.=\-]{1,100}$")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+_HEX_512_RE = re.compile(r"^[0-9a-f]{128}$")
+
+
+class PaymentError(Exception):
+    """Base class for integration errors safe to surface as generic failures."""
+
+
+class ConfigurationError(PaymentError):
+    pass
+
+
+class ProviderError(PaymentError):
+    pass
+
+
+class ValidationError(PaymentError):
+    pass
+
+
+class PersistenceError(PaymentError):
+    pass
+
+
+@dataclass(frozen=True)
+class PendingPayment:
+    reference: str
+    business_id: str
+    email: str
+    amount: int = BUSINESS_NEST_AMOUNT_MINOR
+    currency: str = CURRENCY
+    purpose: str = PURPOSE
+    billing_mode: str = "manual"
+
+
+@dataclass(frozen=True)
+class Checkout:
+    reference: str
+    authorization_url: str
+
+
+@dataclass(frozen=True)
+class VerifiedPayment:
+    reference: str
+    business_id: str
+    provider_transaction_id: int
+    amount: int
+    currency: str
+    purpose: str = PURPOSE
+    evidence: str = "paystack_server_verification"
+
+
+@dataclass(frozen=True)
+class WebhookResult:
+    http_status: int
+    outcome: str
+    payment: Optional[VerifiedPayment] = None
+
+
+class PaymentStore(Protocol):
+    """Persistence contract. Production adapters must implement these atomically.
+
+    A unique reference must be enforced by the DB. Webhook claims need an atomic
+    unique key plus an expiring lease: return claimed, done, or busy. `complete`
+    must atomically persist the verified-payment ledger fact and mark the event
+    done; it must NOT grant access or decide the subscription period. Expired
+    claims must be reclaimable after a process crash. A busy duplicate should
+    receive a retryable response, not be acknowledged as complete.
+    """
+
+    def save_pending(self, pending: PendingPayment) -> None: ...
+    def get_pending(self, reference: str) -> Optional[PendingPayment]: ...
+    def claim_webhook_event(self, event_key: str) -> str: ...
+    def complete_webhook_event(self, event_key: str, payment: VerifiedPayment) -> None: ...
+    def release_webhook_event(self, event_key: str) -> None: ...
+
+
+Transport = Callable[[str, str, Mapping[str, str], Optional[bytes]], bytes]
+
+
+def _urllib_transport(method: str, url: str, headers: Mapping[str, str], body: Optional[bytes]) -> bytes:
+    request = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.read(1_000_001)
+    except urllib.error.HTTPError as exc:
+        # Deliberately do not propagate provider response text (may contain data).
+        raise ProviderError(f"Paystack returned HTTP {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ProviderError("Paystack request failed") from None
+
+
+class PaystackClient:
+    def __init__(self, secret_key: str, transport: Optional[Transport] = None):
+        if not isinstance(secret_key, str) or not secret_key.strip():
+            raise ConfigurationError("Paystack secret key is required at runtime")
+        self._secret_key = secret_key.strip()
+        self._transport = transport or _urllib_transport
+
+    @classmethod
+    def from_env(cls, transport: Optional[Transport] = None) -> "PaystackClient":
+        """Load the server-only key at runtime; no key is stored in this package."""
+        return cls(os.environ.get("PAYSTACK_SECRET_KEY", ""), transport=transport)
+
+    def _request(self, method: str, path: str, payload: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+        body = None if payload is None else json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        headers = {"Authorization": f"Bearer {self._secret_key}", "Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        response = self._transport(method, API_BASE + path, headers, body)
+        if not isinstance(response, bytes) or len(response) > 1_000_000:
+            raise ProviderError("Invalid or oversized Paystack response")
+        try:
+            decoded = json.loads(response.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ProviderError("Paystack returned invalid JSON") from None
+        if not isinstance(decoded, dict) or decoded.get("status") is not True or not isinstance(decoded.get("data"), dict):
+            raise ProviderError("Paystack rejected the request")
+        return decoded["data"]
+
+    def initialize_manual_payment(self, *, email: str, business_id: str, callback_url: str,
+                                  store: PaymentStore) -> Checkout:
+        """Initialize a single manual R50 transaction; this is not auto-renewal."""
+        _validate_email(email)
+        _validate_business_id(business_id)
+        _validate_callback_url(callback_url)
+        reference = "bn" + secrets.token_hex(16)
+        metadata = {"business_id": business_id, "purpose": PURPOSE, "billing_mode": "manual"}
+        data = self._request("POST", "/transaction/initialize", {
+            "email": email,
+            "amount": BUSINESS_NEST_AMOUNT_MINOR,
+            "currency": CURRENCY,
+            "reference": reference,
+            "callback_url": callback_url,
+            # The official API documents metadata as a stringified JSON object.
+            "metadata": json.dumps(metadata, separators=(",", ":")),
+        })
+        auth_url = data.get("authorization_url")
+        returned_ref = data.get("reference")
+        if (not isinstance(auth_url, str) or not _is_https_url(auth_url)
+                or returned_ref != reference):
+            raise ProviderError("Paystack initialization response did not match this request")
+        # Do not return checkout URL until the expected amount/business are durable.
+        try:
+            store.save_pending(PendingPayment(reference=reference, business_id=business_id, email=email))
+        except Exception:
+            raise PersistenceError("Could not persist pending payment") from None
+        return Checkout(reference=reference, authorization_url=auth_url)
+
+    def verify_payment(self, reference: str, *, store: PaymentStore) -> VerifiedPayment:
+        """Verify via Paystack's server API against our durable expected order."""
+        if not isinstance(reference, str) or not _REFERENCE_RE.fullmatch(reference):
+            raise ValidationError("Invalid transaction reference")
+        try:
+            pending = store.get_pending(reference)
+        except Exception:
+            raise PersistenceError("Could not load pending payment") from None
+        if (pending is None or pending.reference != reference or pending.amount != BUSINESS_NEST_AMOUNT_MINOR
+                or pending.currency != CURRENCY or pending.purpose != PURPOSE or pending.billing_mode != "manual"):
+            raise ValidationError("No matching pending manual payment")
+        data = self._request("GET", "/transaction/verify/" + urllib.parse.quote(reference, safe=""))
+        return _validate_provider_transaction(data, pending)
+
+    def handle_webhook(self, *, raw_body: bytes, headers: Mapping[str, str], store: PaymentStore,
