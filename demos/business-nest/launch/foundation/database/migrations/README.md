@@ -1,0 +1,1 @@
+The original 002_security_and_api.sql is stored as two ordered fragments: run 002a, then 002b, before the account 003 migration. They concatenate to the original SQL (apart from one newline). These are draft development migrations, not production-ready.
