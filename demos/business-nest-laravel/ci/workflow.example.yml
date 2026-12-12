@@ -1,0 +1,99 @@
+name: Business Nest Laravel CI
+
+on:
+  push:
+    branches:
+      - business-nest-laravel-mysql
+    paths:
+      - 'demos/business-nest-laravel/**'
+      - '.github/workflows/business-nest-laravel-ci.yml'
+  pull_request:
+    branches:
+      - business-nest-laravel-mysql
+    paths:
+      - 'demos/business-nest-laravel/**'
+      - '.github/workflows/business-nest-laravel-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: business-nest-laravel-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sqlite-tests:
+    name: SQLite tests (phpunit.xml default)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demos/business-nest-laravel
+    env:
+      APP_ENV: testing
+      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: bcmath, curl, dom, fileinfo, mbstring, pdo_sqlite, sqlite3, xml
+          coverage: none
+          tools: composer:v2
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Run tests with phpunit.xml SQLite defaults
+        run: php artisan test
+
+  mysql-8:
+    name: MySQL 8 migrations and tests
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: business_nest_test
+          MYSQL_USER: business_nest
+          MYSQL_PASSWORD: test-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
+    defaults:
+      run:
+        working-directory: demos/business-nest-laravel
+    env:
+      APP_ENV: testing
+      APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_DATABASE: business_nest_test
+      DB_USERNAME: business_nest
+      DB_PASSWORD: test-password
+      DB_URL: ''
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: bcmath, curl, dom, fileinfo, mbstring, pdo_mysql, pdo_sqlite, sqlite3, xml
+          coverage: none
+          tools: composer:v2
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Clear cached configuration
+        run: php artisan config:clear
+      - name: Run MySQL 8 migrations
+        run: php artisan migrate --force
+      - name: Run tests against MySQL 8
+        run: php artisan test
