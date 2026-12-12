@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102B5C">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' https://cdn.jsdelivr.net; connect-src 'self' https://*.supabase.co wss://*.supabase.co http://127.0.0.1:54321 ws://127.0.0.1:54321; font-src 'self'">
+  <title>Business account — The Business Nest</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="config.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.0/dist/umd/supabase.min.js" referrerpolicy="no-referrer"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="./index.html" aria-label="The Business Nest account home">
+        <span class="mark" aria-hidden="true">N</span>
+        <span>The Business Nest<small>by Nyendwana Techworks</small></span>
+      </a>
+      <a class="nav-link" href="https://nyendwanatechworks.co.za/" target="_blank" rel="noopener noreferrer">Get your own website ↗</a>
+    </div>
+  </header>
+  <div class="ribbon"><div class="wrap"><strong>Business account</strong> · This is the real account interface, separate from the fictional concept demo.</div></div>
+  <main class="wrap main">
+    <section class="intro" aria-labelledby="page-title">
+      <p class="eyebrow">A little nest for local business</p>
+      <h1 id="page-title">Your business, your space.</h1>
+      <p>Create or manage your business profile. Customers can browse without an account; your sign-in email stays private.</p>
+    </section>
+    <div id="global-status" class="notice" role="status" aria-live="polite" tabindex="-1"></div>
+    <section id="config-warning" class="panel notice warning hidden" aria-labelledby="config-title">
+      <h2 id="config-title">Account connection not configured</h2>
+      <p>This page is not connected to a live service yet. Add a Supabase project URL and public anon key to the external <code>config.js</code> file after the database groundwork has been reviewed and applied to a development project. Do not put a service-role key here.</p>
+    </section>
+
+    <section id="auth-view" class="panel auth-panel hidden" aria-labelledby="auth-title">
+      <div class="tabs" role="tablist" aria-label="Account access">
+        <button type="button" class="tab active" id="tab-login" role="tab" aria-selected="true" aria-controls="login-panel">Log in</button>
+        <button type="button" class="tab" id="tab-signup" role="tab" aria-selected="false" aria-controls="signup-panel">Create account</button>
+        <button type="button" class="tab" id="tab-recovery" role="tab" aria-selected="false" aria-controls="recovery-panel">Reset password</button>
+      </div>
+      <div id="login-panel" class="tab-panel" role="tabpanel" aria-labelledby="tab-login">
+        <h2 id="auth-title">Welcome back</h2>
+        <p class="muted">Log in with the email address you verified.</p>
+        <form id="login-form" novalidate>
+          <div class="field"><label for="login-email">Email address</label><input id="login-email" name="email" type="email" autocomplete="email" required maxlength="254"></div>
+          <div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128"></div>
+          <button class="btn primary" type="submit">Log in</button>
+        </form>
+      </div>
+      <div id="signup-panel" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-signup">
+        <h2>Create your business account</h2>
+        <p class="muted">We’ll send a verification link before you can manage a profile.</p>
+        <form id="signup-form" novalidate>
+          <div class="field"><label for="signup-email">Email address <span class="hint">(private; not shown on your public profile)</span></label><input id="signup-email" name="email" type="email" autocomplete="email" required maxlength="254"></div>
+          <div class="field"><label for="signup-password">Password</label><input id="signup-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="password-hint"><small id="password-hint" class="hint">Use at least 8 characters.</small></div>
+          <button class="btn primary" type="submit">Create account</button>
+        </form>
+      </div>
+      <div id="recovery-panel" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-recovery">
+        <h2>Reset your password</h2>
+        <p class="muted">We’ll send a secure reset link if this email can receive one.</p>
+        <form id="recovery-form" novalidate>
+          <div class="field"><label for="recovery-email">Email address</label><input id="recovery-email" name="email" type="email" autocomplete="email" required maxlength="254"></div>
+          <button class="btn primary" type="submit">Send reset link</button>
+        </form>
+      </div>
+      <div id="reset-panel" class="tab-panel hidden" role="tabpanel" aria-labelledby="reset-title">
+        <h2 id="reset-title">Choose a new password</h2>
+        <p class="muted">This form is available only from a valid account recovery session.</p>
+        <form id="reset-form" novalidate>
+          <div class="field"><label for="reset-password">New password</label><input id="reset-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></div>
+          <div class="field"><label for="reset-confirm">Confirm new password</label><input id="reset-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></div>
+          <button class="btn primary" type="submit">Save new password</button>
+        </form>
+      </div>
+      <p id="auth-error" class="notice error hidden" role="alert"></p>
+      <p id="auth-note" class="notice oknote hidden" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="account-view" class="hidden" aria-labelledby="account-title">
+      <div class="account-head">
+        <div><p class="eyebrow">Owner workspace</p><h2 id="account-title">Your business profile</h2><p id="private-email" class="muted"></p></div>
+        <button id="logout-button" class="btn secondary" type="button">Log out</button>
+      </div>
+      <div id="profile-state" class="notice" role="status" aria-live="polite"></div>
+      <div class="account-grid">
+        <section class="panel" aria-labelledby="profile-form-title">
+          <h3 id="profile-form-title">Profile details</h3>
+          <p class="muted">One profile per account. Only your own profile can be changed here.</p>
+          <form id="profile-form" novalidate>
+            <div class="field"><label for="business-name">Business name</label><input id="business-name" name="business_name" required maxlength="100" autocomplete="organization"></div>
+            <div class="field"><label for="about">About your business</label><textarea id="about" name="about" rows="5" maxlength="1000" aria-describedby="about-count"></textarea><small id="about-count" class="hint">0 / 1000</small></div>
+            <div class="field"><label for="whatsapp">Business WhatsApp number <span class="hint">(shown to customers when your profile is public)</span></label><input id="whatsapp" name="whatsapp_number" type="tel" required maxlength="32" autocomplete="tel" aria-describedby="whatsapp-note"><small id="whatsapp-note" class="hint">This is the business contact from your profile, not your sign-in email. Check the number before making the profile public.</small></div>
+            <label class="check-row"><input id="publicly-visible" name="publicly_visible" type="checkbox"><span><strong>Make my profile publicly visible</strong><small>Customers may see your business name, description and business WhatsApp number.</small></span></label>
+            <label class="check-row"><input id="reviews-enabled" name="written_reviews_enabled" type="checkbox" checked><span><strong>Allow new written reviews</strong><small>Existing reviews remain visible if you switch this off.</small></span></label>
+            <p id="publish-confirm-wrap" class="confirm-row hidden"><label><input id="publish-confirm" type="checkbox"> I understand the business WhatsApp number above will be visible to customers.</label></p>
+            <button id="save-profile" class="btn primary" type="submit">Create profile</button>
+            <p class="hint form-foot">Your login email is not part of the public profile. Profile visibility is controlled separately.</p>
+          </form>
+        </section>
+        <aside class="panel side-panel" aria-labelledby="account-next-title">
+          <h3 id="account-next-title">What happens next</h3>
+          <ul><li>Verify your email before using the account.</li><li>Keep your business contact details accurate.</li><li>Publishing only makes this profile visible; it does not create a post or payment.</li></ul>
+          <div class="notice warning"><strong>Payments are not connected.</strong> The R50/month listing idea is not billed here. No subscription or automatic renewal is set up.</div>
+          <p class="muted">Posting, moderation, payments and public directory wiring are not included in this account page. The concept demo remains fictional and separate.</p>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <footer class="foot"><div class="wrap footin"><span><strong>The Business Nest</strong> · Account workspace</span><a href="https://nyendwanatechworks.co.za/" target="_blank" rel="noopener noreferrer">Nyendwana Techworks ↗</a></div></footer>
+</body>
+</html>
